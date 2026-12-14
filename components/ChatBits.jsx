@@ -226,6 +226,11 @@ export function MediaComposer({ kind, file, onSend, onCancel, sending }) {
       <div onClick={(e) => e.stopPropagation()} style={{ maxWidth: "90vw", maxHeight: "60vh" }}>
         {kind === "video" ? (
           <video src={url} controls playsInline style={{ maxWidth: "100%", maxHeight: "55vh", borderRadius: 8 }} />
+        ) : kind === "doc" ? (
+          <div style={{ background: "#233138", borderRadius: 12, padding: "18px 22px", display: "flex", alignItems: "center", gap: 12, color: "#fff", maxWidth: "80vw" }}>
+            <i className={`fas ${docIcon(file.name)[0]}`} style={{ fontSize: 34, color: docIcon(file.name)[1] }} />
+            <span style={{ fontSize: 14, wordBreak: "break-all" }}>{file.name}</span>
+          </div>
         ) : (
           <img src={url} alt="" style={{ maxWidth: "100%", maxHeight: "55vh", borderRadius: 8 }} />
         )}
@@ -285,16 +290,56 @@ export function Sheet({ items, onClose }) {
   );
 }
 
+/* ---------- document attachment ---------- */
+const DOC_ICON = {
+  pdf: ["fa-file-pdf", "#e74c3c"],
+  doc: ["fa-file-word", "#2b579a"], docx: ["fa-file-word", "#2b579a"],
+  xls: ["fa-file-excel", "#1e7145"], xlsx: ["fa-file-excel", "#1e7145"], csv: ["fa-file-csv", "#1e7145"],
+  ppt: ["fa-file-powerpoint", "#d24726"], pptx: ["fa-file-powerpoint", "#d24726"],
+  zip: ["fa-file-zipper", "#f39c12"], rar: ["fa-file-zipper", "#f39c12"], "7z": ["fa-file-zipper", "#f39c12"],
+  txt: ["fa-file-lines", "#54656f"], md: ["fa-file-lines", "#54656f"],
+};
+export const docIcon = (name) => DOC_ICON[(name || "").split(".").pop()?.toLowerCase()] || ["fa-file", "#54656f"];
+
+export function DocMsg({ url, name, mine }) {
+  const [icon, color] = docIcon(name);
+  const ext = (name || "").split(".").pop()?.toUpperCase().slice(0, 4) || "FILE";
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      style={{
+        display: "flex", alignItems: "center", gap: 10, marginTop: 4, padding: "8px 10px",
+        background: "rgba(0,0,0,0.06)", borderRadius: 8, textDecoration: "none",
+        minWidth: 180, maxWidth: 260,
+      }}
+    >
+      <i className={`fas ${icon}`} style={{ fontSize: 26, color }} />
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "block", fontSize: 13.5, fontWeight: 600, color: "#111", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          {name || "Document"}
+        </span>
+        <span style={{ display: "block", fontSize: 11, color: "#667781" }}>{ext} · tap to open</span>
+      </span>
+      <i className="fas fa-arrow-down" style={{ fontSize: 12, color: "#667781" }} />
+    </a>
+  );
+}
+
 /* ---------- drag & drop media ---------- */
-export const MEDIA_LIMITS = { image: 5 * 1024 * 1024, video: 50 * 1024 * 1024 };
+export const MEDIA_LIMITS = { image: 5 * 1024 * 1024, video: 200 * 1024 * 1024, doc: 20 * 1024 * 1024 };
 
 export function splitMedia(files) {
   const items = [];
   let error = null;
   for (const f of Array.from(files || [])) {
-    const kind = f.type?.startsWith("image/") ? "image" : f.type?.startsWith("video/") ? "video" : null;
-    if (!kind) { error = "Only images and videos can be sent"; continue; }
-    if (f.size > MEDIA_LIMITS[kind]) { error = kind === "image" ? "Image > 5MB" : "Video > 50MB"; continue; }
+    const kind = f.type?.startsWith("image/") ? "image" : f.type?.startsWith("video/") ? "video" : "doc";
+    if (f.size > MEDIA_LIMITS[kind]) {
+      error = kind === "image" ? "Image > 5MB" : kind === "video" ? "Video > 200MB" : "File > 20MB";
+      continue;
+    }
     items.push({ kind, file: f });
   }
   return { items, error };
@@ -339,7 +384,7 @@ export function DropOverlay() {
         }}
       >
         <i className="fas fa-images" style={{ fontSize: 44, display: "block", marginBottom: 12 }} />
-        <div style={{ fontSize: 17, fontWeight: 700 }}>Drop images or videos to send</div>
+        <div style={{ fontSize: 17, fontWeight: 700 }}>Drop images, videos or files to send</div>
         <div style={{ fontSize: 12.5, opacity: 0.8, marginTop: 5 }}>Preview opens before sending</div>
       </div>
     </div>

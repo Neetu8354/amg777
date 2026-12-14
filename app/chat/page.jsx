@@ -8,7 +8,7 @@ import { CALL_CSS, CallOverlay, useVoiceCall } from "@/components/CallUI";
 import {
   Tick, MsgText, StickerMsg, VoicePlayer, CallEventRow,
   EmojiGrid, StickerPicker, MediaComposer, Sheet, ImageViewer,
-  useFileDrop, DropOverlay, splitMedia,
+  useFileDrop, DropOverlay, splitMedia, DocMsg,
 } from "@/components/ChatBits";
 import {
   api, fmtTime, fmtDay, fmtAgo, sfx, isSticker, callInfo, avatarFor,
@@ -110,6 +110,7 @@ html, body { height:100%; overscroll-behavior:none; }
 .wa-ia-btn.mic { color:#e74c3c; }
 .wa-ia-btn.attach { color:#3498db; }
 .wa-ia-btn.video { color:#9b59b6; }
+.wa-ia-btn.doc { color:#16a085; }
 .wa-ia-btn.recording { background:#e74c3c; color:#fff; animation:waPulse 1s infinite; }
 @keyframes waPulse { 0%,100%{transform:scale(1)} 50%{transform:scale(1.08)} }
 
@@ -197,6 +198,7 @@ export default function ChatPage() {
   const taRef = useRef(null);
   const imgRef = useRef(null);
   const vidRef = useRef(null);
+  const docRef = useRef(null);
   const recRef = useRef(null); // {mr, chunks, started}
   const typingSent = useRef(0);
   const typingStop = useRef(null);
@@ -416,13 +418,12 @@ export default function ChatPage() {
   };
 
   /* ---------- media ---------- */
-  const uploadMedia = (kind, file, caption) => {
-    if (!file) return;
-    setUpload({ label: kind === "audio" ? "Sending voice…" : "Uploading…", pct: 0 });
+  const sendMediaMultipart = (kind, file, caption, finish) => {
     const fd = new FormData();
     fd.append("kind", kind);
     fd.append("file", file);
     fd.append("caption", caption || "");
+    if (kind === "doc") fd.append("doc_name", file.name);
     if (replyTo) fd.append("reply_to", JSON.stringify(replyTo.id));
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/messages/send-media");
@@ -431,21 +432,67 @@ export default function ChatPage() {
     };
     xhr.onload = () => {
       setUpload((u) => u && { ...u, pct: 96 });
-      try {
-        const d = JSON.parse(xhr.responseText);
-        if (d?.success) {
-          upsert(d.message);
-          setReplyTo(null);
-          sfx.msgOut();
-          scrollDown(true);
-        } else showToast(d?.error || "Upload failed", "error");
-      } catch {
-        showToast("Upload failed", "error");
-      }
+      try { finish(JSON.parse(xhr.responseText)); } catch { showToast("Upload failed", "error"); }
       setTimeout(() => setUpload(null), 300);
     };
     xhr.onerror = () => { setUpload(null); showToast("Upload failed", "error"); };
     xhr.send(fd);
+  };
+
+  /* browser PUTs bytes straight to storage, then send-media gets just the
+     stored object name — dodges host body caps on the app server */
+  const sendMediaSigned = (sign, kind, file, caption, finish) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", sign.signedUrl);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    if (sign.provider !== "b2") xhr.setRequestHeader("x-upsert", "true");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) setUpload((u) => u && { ...u, pct: Math.round((e.loaded / e.total) * 96) });
+    };
+    xhr.onload = () => {
+      if (!(xhr.status >= 200 && xhr.status < 300)) {
+        setUpload(null);
+        showToast("Upload failed", "error");
+        return;
+      }
+      const fd = new FormData();
+      fd.append("kind", kind);
+      fd.append("stored_name", sign.name);
+      if (sign.provider) fd.append("provider", sign.provider);
+      fd.append("caption", caption || "");
+      if (kind === "doc") fd.append("doc_name", file.name);
+      if (replyTo) fd.append("reply_to", JSON.stringify(replyTo.id));
+      const xhr2 = new XMLHttpRequest();
+      xhr2.open("POST", "/api/messages/send-media");
+      xhr2.onload = () => {
+        setUpload((u) => u && { ...u, pct: 96 });
+        try { finish(JSON.parse(xhr2.responseText)); } catch { showToast("Upload failed", "error"); }
+        setTimeout(() => setUpload(null), 300);
+      };
+      xhr2.onerror = () => { setUpload(null); showToast("Upload failed", "error"); };
+      xhr2.send(fd);
+    };
+    xhr.onerror = () => { setUpload(null); showToast("Upload failed", "error"); };
+    xhr.send(file);
+  };
+
+  const uploadMedia = async (kind, file, caption) => {
+    if (!file) return;
+    setUpload({ label: kind === "audio" ? "Sending voice…" : "Uploading…", pct: 0 });
+    const finish = (d) => {
+      if (d?.success) {
+        upsert(d.message);
+        setReplyTo(null);
+        sfx.msgOut();
+        scrollDown(true);
+      } else showToast(d?.error || "Upload failed", "error");
+    };
+    const sign = await fetch("/api/storage/sign", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, mime: file.type, name: file.name, size: file.size }),
+    }).then((r) => r.json()).catch(() => null);
+    if (sign?.success && sign.signedUrl) sendMediaSigned(sign, kind, file, caption, finish);
+    else sendMediaMultipart(kind, file, caption, finish);
   };
 
   const pickFiles = (files) => {
@@ -572,7 +619,7 @@ export default function ChatPage() {
         continue;
       }
       const sticker = isSticker(m.message);
-      const plain = m.message && !sticker && !m.image && !m.video_file && !m.audio_file;
+      const plain = m.message && !sticker && !m.image && !m.video_file && !m.audio_file && !m.doc_file;
       const replySrc = m.reply_to != null ? msgs.find((x) => x.id === m.reply_to) : null;
       out.push(
         <div key={m.id} className={`wa-msg-row ${side} ${tail ? "tail" : ""}`} data-mid={m.id} data-read={m.read_at ? 1 : 0}>
@@ -605,6 +652,7 @@ export default function ChatPage() {
             {m.image ? <img className="wa-img" src={m.image} alt="" onClick={(e) => { e.stopPropagation(); setViewer({ src: m.image, caption: m.message }); }} /> : null}
             {m.video_file ? <video className="wa-vid" controls preload="metadata" playsInline src={m.video_file} /> : null}
             {m.audio_file ? <VoicePlayer src={m.audio_file} /> : null}
+            {m.doc_file ? <DocMsg url={m.doc_file} name={m.doc_name} mine={mine} /> : null}
             <div className="wa-meta">
               {m.edited_at ? <span className="wa-edited">edited</span> : null}
               <span suppressHydrationWarning>{fmtTime(m.created_at)}</span>
@@ -748,6 +796,9 @@ export default function ChatPage() {
               <button className="wa-ia-btn video" title="Video" onClick={() => vidRef.current?.click()}>
                 <i className="fas fa-video" />
               </button>
+              <button className="wa-ia-btn doc" title="Document" onClick={() => docRef.current?.click()}>
+                <i className="fas fa-file" />
+              </button>
             </div>
             <div className="wa-input-wrap" onClick={(e) => e.stopPropagation()}>
               <textarea
@@ -784,6 +835,7 @@ export default function ChatPage() {
 
         <input ref={imgRef} type="file" accept="image/*" hidden onChange={(e) => { pickFiles(e.target.files); e.target.value = ""; }} />
         <input ref={vidRef} type="file" accept="video/*" hidden onChange={(e) => { pickFiles(e.target.files); e.target.value = ""; }} />
+        <input ref={docRef} type="file" hidden onChange={(e) => { pickFiles(e.target.files); e.target.value = ""; }} />
 
         {composer && (
           <MediaComposer
@@ -827,5 +879,6 @@ function prev(m) {
   if (m.image) return "📷 Photo";
   if (m.video_file) return "🎥 Video";
   if (m.audio_file) return "🎤 Voice message";
+  if (m.doc_file) return `📄 ${m.doc_name || "Document"}`;
   return m.message || "";
 }

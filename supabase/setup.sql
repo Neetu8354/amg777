@@ -38,6 +38,8 @@ create table if not exists sg_messages (
   image text,
   audio_file text,
   video_file text,
+  doc_file text,
+  doc_name text,
   type text default 'text',
   reply_to jsonb,
   link_preview jsonb,
@@ -269,3 +271,10 @@ create index if not exists sg_messages_unread_idx
 -- Until this runs, the app auto-falls back to the rpc — safe to apply anytime.
 
 alter table sg_messages alter column id set default nextval('sg_seq');
+
+-- ---- migrate-v7 ----
+-- Migration v7 — document attachments (pdf, csv, etc.).
+-- Run in the Supabase SQL editor after migrate-v6.sql.
+
+alter table sg_messages add column if not exists doc_file text;
+alter table sg_messages add column if not exists doc_name text;

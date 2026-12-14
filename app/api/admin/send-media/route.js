@@ -2,14 +2,24 @@ import path from "path";
 import crypto from "crypto";
 import { isAdmin, getAdmin, adminCanAccess, getUserById, addMessage, emit, userCh, ADMIN_CH, userOnline, emitToAdmins } from "@/lib/db";
 import { storeUpload } from "@/lib/media";
+import { remote, remoteOn } from "@/lib/remote";
+import { b2On, b2PublicUrl } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
-const LIMITS = { image: 5 * 1024 * 1024, video: 50 * 1024 * 1024, audio: 15 * 1024 * 1024 };
+const LIMITS = { image: 5 * 1024 * 1024, video: 50 * 1024 * 1024, audio: 15 * 1024 * 1024, doc: 20 * 1024 * 1024 };
 const EXT = {
   "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif",
   "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov",
   "audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/wav": ".wav",
+  "application/pdf": ".pdf", "text/csv": ".csv", "text/plain": ".txt",
+  "application/msword": ".doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+  "application/vnd.ms-excel": ".xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+  "application/vnd.ms-powerpoint": ".ppt",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+  "application/zip": ".zip", "application/json": ".json",
 };
 
 export async function POST(req) {
@@ -22,15 +32,35 @@ export async function POST(req) {
   const target = await getUserById(userId);
   if (!admin || !adminCanAccess(admin, target)) return Response.json({ success: false, error: "Not your user" }, { status: 403 });
   const caption = String(fd.get("caption") || "").trim();
-  if (!file || typeof file.arrayBuffer !== "function" || !userId) {
+  const storedName = String(fd.get("stored_name") || "");
+  const provider = String(fd.get("provider") || "");
+  const docName = String(fd.get("doc_name") || file?.name || "").trim();
+  if ((!storedName && (!file || typeof file.arrayBuffer !== "function")) || !userId) {
     return Response.json({ success: false, error: "Bad request" }, { status: 400 });
   }
-  if (file.size > (LIMITS[kind] || LIMITS.image)) {
-    return Response.json({ success: false, error: "File too large" }, { status: 400 });
+  let url = null;
+  if (storedName) {
+    /* file already went straight to storage via a signed URL — derive the
+       public URL server-side, never trust a client-sent URL */
+    if (provider === "b2") {
+      if (!b2On || !/^[\w-]+\/[\da-f]{24}\.[a-z0-9]{1,10}$/i.test(storedName)) {
+        return Response.json({ success: false, error: "Bad stored_name" }, { status: 400 });
+      }
+      url = b2PublicUrl(storedName);
+    } else {
+      if (!remoteOn || !/^[\da-f]{24}\.[a-z0-9]{1,10}$/i.test(storedName)) {
+        return Response.json({ success: false, error: "Bad stored_name" }, { status: 400 });
+      }
+      url = await remote.publicUrl(storedName);
+    }
+  } else {
+    if (file.size > (LIMITS[kind] || LIMITS.image)) {
+      return Response.json({ success: false, error: "File too large" }, { status: 400 });
+    }
+    const ext = EXT[file.type] || path.extname(file.name || "").toLowerCase() || ".bin";
+    const name = crypto.randomBytes(12).toString("hex") + ext;
+    url = await storeUpload(name, Buffer.from(await file.arrayBuffer()), file.type || "application/octet-stream");
   }
-  const ext = EXT[file.type] || path.extname(file.name || "").toLowerCase() || ".bin";
-  const name = crypto.randomBytes(12).toString("hex") + ext;
-  const url = await storeUpload(name, Buffer.from(await file.arrayBuffer()), file.type || "application/octet-stream");
   if (!url) return Response.json({ success: false, error: "Upload failed" }, { status: 500 });
 
   const online = await userOnline(userId);
@@ -41,6 +71,8 @@ export async function POST(req) {
     image: kind === "image" ? url : null,
     video_file: kind === "video" ? url : null,
     audio_file: kind === "audio" ? url : null,
+    doc_file: kind === "doc" ? url : null,
+    doc_name: kind === "doc" ? docName || "file" : null,
     reply_to: fd.get("reply_to") ? JSON.parse(fd.get("reply_to")) : null,
     is_delivered: online ? 1 : 0,
   });
